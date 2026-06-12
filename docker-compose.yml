@@ -1,0 +1,135 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agenda}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agenda}
+      POSTGRES_DB: ${POSTGRES_DB:-agenda_governador}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agenda} -d ${POSTGRES_DB:-agenda_governador}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  airflow-init:
+    image: apache/airflow:2.10.4-python3.11
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      &airflow-common-env
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://agenda:agenda@postgres:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY:-Yl8vP3rQ9xK2mN5tR7wZ1aB4cD6eF0gH2jL4nP6sT8uV0xY2zA4bC6dE8fG0hI=}
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW__WEBSERVER__SECRET_KEY:-change-me-in-production}
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-admin}
+      DATABASE_URL: postgresql://agenda:agenda@postgres:5432/agenda_governador
+      PYTHONPATH: /opt/airflow/src
+      SOCIAL_CRAWL_ENABLED: ${SOCIAL_CRAWL_ENABLED:-true}
+      GOVERNOR_NAME: ${GOVERNOR_NAME:-Elmano de Freitas}
+      GOVERNOR_ALIASES: ${GOVERNOR_ALIASES:-elmano,elmano de freitas,governador elmano}
+      GOVERNOR_INSTAGRAM_HANDLE: ${GOVERNOR_INSTAGRAM_HANDLE:-elmanodefreitas}
+      SOCIAL_PLATFORMS: ${SOCIAL_PLATFORMS:-twitter,instagram,reddit,youtube,bluesky,mastodon,telegram,threads,tiktok,social}
+      SOCIAL_MAX_RESULTS_PER_QUERY: ${SOCIAL_MAX_RESULTS_PER_QUERY:-12}
+      SOCIAL_DAYS_LOOKBACK: ${SOCIAL_DAYS_LOOKBACK:-7}
+      NITTER_INSTANCES: ${NITTER_INSTANCES:-nitter.poast.org,nitter.privacydev.net}
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+      - ./requirements-airflow.txt:/opt/airflow/requirements-airflow.txt:ro
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        pip install --no-cache-dir -r /opt/airflow/requirements-airflow.txt
+        airflow db migrate
+        airflow users create \
+          --username "$${_AIRFLOW_WWW_USER_USERNAME}" \
+          --password "$${_AIRFLOW_WWW_USER_PASSWORD}" \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com || true
+
+  airflow-webserver:
+    image: apache/airflow:2.10.4-python3.11
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-common-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+      - ./requirements-airflow.txt:/opt/airflow/requirements-airflow.txt:ro
+    ports:
+      - "8080:8080"
+    command: >
+      bash -c "pip install --no-cache-dir -r /opt/airflow/requirements-airflow.txt &&
+               airflow webserver"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  airflow-scheduler:
+    image: apache/airflow:2.10.4-python3.11
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    environment:
+      <<: *airflow-common-env
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/airflow/src
+      - ./logs:/opt/airflow/logs
+      - ./plugins:/opt/airflow/plugins
+      - ./requirements-airflow.txt:/opt/airflow/requirements-airflow.txt:ro
+    command: >
+      bash -c "pip install --no-cache-dir -r /opt/airflow/requirements-airflow.txt &&
+               airflow scheduler"
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://agenda:agenda@postgres:5432/agenda_governador
+      PYTHONPATH: /app/src
+      SOCIAL_CRAWL_ENABLED: ${SOCIAL_CRAWL_ENABLED:-true}
+      GOVERNOR_NAME: ${GOVERNOR_NAME:-Elmano de Freitas}
+      GOVERNOR_ALIASES: ${GOVERNOR_ALIASES:-elmano,elmano de freitas,governador elmano}
+      GOVERNOR_INSTAGRAM_HANDLE: ${GOVERNOR_INSTAGRAM_HANDLE:-elmanodefreitas}
+      SOCIAL_PLATFORMS: ${SOCIAL_PLATFORMS:-twitter,instagram,reddit,youtube,bluesky,mastodon,telegram,threads,tiktok,social}
+      SOCIAL_MAX_RESULTS_PER_QUERY: ${SOCIAL_MAX_RESULTS_PER_QUERY:-12}
+      SOCIAL_DAYS_LOOKBACK: ${SOCIAL_DAYS_LOOKBACK:-7}
+      NITTER_INSTANCES: ${NITTER_INSTANCES:-nitter.poast.org,nitter.privacydev.net}
+    ports:
+      - "8501:8501"
+    volumes:
+      - ./dashboard:/app/dashboard
+      - ./src:/app/src
+      - ./scripts:/app/scripts
+    command: streamlit run dashboard/app.py --server.address=0.0.0.0 --server.port=8501
+
+volumes:
+  postgres_data:
